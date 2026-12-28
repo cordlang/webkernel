@@ -1,6 +1,35 @@
-<!doctype html><meta charset="utf-8"><body>running
-<script type="module">
-import {exercise} from './exercise.js'
-try {document.body.textContent=await exercise()}
-catch(e){document.body.textContent='FAIL '+e.stack}
-</script>
+<!doctype html><meta charset="utf-8" />
+<body>
+  running
+  <script type="module">
+    import { exercise } from './exercise.js'
+    import { Kernel } from '../web/kernel.js'
+    async function persistence() {
+      const storage = crypto.randomUUID()
+      const dir = await navigator.storage.getDirectory()
+      try {
+        const first = await Kernel.boot({ storage })
+        const second = await Kernel.boot({ storage })
+        first.fs.apply([
+          { op: 'write', path: '/bin', data: Uint8Array.of(0, 255) },
+        ])
+        await first.save()
+        const fresh = await Kernel.boot({ storage })
+        if (fresh.fs.read('/bin')[1] !== 255) throw Error('OPFS roundtrip')
+        const stale = await second.save().then(
+          () => false,
+          (e) => e.message === 'ESTALE',
+        )
+        if (!stale) throw Error('lost update')
+      } finally {
+        await dir.removeEntry('cord-' + storage + '.wk')
+      }
+    }
+    try {
+      await persistence()
+      document.body.textContent = (await exercise()) + ' · OPFS OK'
+    } catch (e) {
+      document.body.textContent = 'FAIL ' + e.stack
+    }
+  </script>
+</body>

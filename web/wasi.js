@@ -1,40 +1,45 @@
-// WASI preview1 subset for non-interactive byte streams.
-export function streams(input, emit) {
-  let memory, cursor=0
-  const exit=Symbol('exit')
-  let status=0
-  function transfer(read,fd,iov,count,result) {
-    if(read ? fd!==0 : fd!==1&&fd!==2) return 8
-    const view=new DataView(memory.buffer)
-    let total=0
-    for(let i=0;i<count;i++){
-      const ptr=view.getUint32(iov+i*8,true)
-      const size=view.getUint32(iov+i*8+4,true)
-      const buffer=new Uint8Array(memory.buffer,ptr,size)
-      if(read){
-        const chunk=input.subarray(cursor,cursor+size)
-        buffer.set(chunk)
-        cursor+=chunk.length
-        total+=chunk.length
-        if(chunk.length<size) break
-      }else{
-        emit(fd,buffer)
-        total+=size
-      }
-    }
-    view.setUint32(result,total,true)
-    return 0
-  }
+import { stringTable } from './wasi/strings.js'
+import { descriptors } from './wasi/descriptors.js'
+
+export function streams(input, emit, context = {}) {
+  let memory,
+    status = 0
+  const view = () => new DataView(memory.buffer)
+  const exit = Symbol('exit')
+  const args = stringTable(view, context.args ?? [])
+  const env = stringTable(view, context.env ?? [])
   return {
-    imports:{
-      fd_read:(...args)=>transfer(true,...args),
-      fd_write:(...args)=>transfer(false,...args),
-      proc_exit(code){status=code; throw exit}
+    imports: {
+      ...descriptors(view, input, emit, context.descriptors),
+      args_get: args.get,
+      args_sizes_get: args.sizes,
+      environ_get: env.get,
+      environ_sizes_get: env.sizes,
+      clock_time_get(id, precision, ptr) {
+        if (id !== 0 && id !== 1) return 28
+        const ms = id === 0 ? Date.now() : performance.now()
+        view().setBigUint64(ptr, BigInt(Math.floor(ms * 1e6)), true)
+        return 0
+      },
+      random_get(ptr, length) {
+        const data = new Uint8Array(memory.buffer, ptr, length)
+        for (let i = 0; i < data.length; i += 65536)
+          crypto.getRandomValues(data.subarray(i, i + 65536))
+        return 0
+      },
+      proc_exit(code) {
+        status = code
+        throw exit
+      },
     },
-    start(exports){
-      memory=exports.memory
-      try {exports._start()} catch(e){if(e!==exit) throw e}
+    start(exports) {
+      memory = exports.memory
+      try {
+        exports._start()
+      } catch (e) {
+        if (e !== exit) throw e
+      }
       return status
-    }
+    },
   }
 }

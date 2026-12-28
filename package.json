@@ -1,8 +1,13 @@
 {
+  "name": "cord-webkernel",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
+  "packageManager": "bun@1.5.0",
   "scripts": {
-    "build": "node core/build.mjs",
-    "test": "node core/build.mjs && node --test tests/*.test.mjs"
+    "build": "bun core/build.mjs",
+    "test": "bun test",
+    "dev": "bun run build && bun tools/serve.js",
+    "bench": "bun run build && bun tools/bench.js"
   }
 }

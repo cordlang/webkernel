@@ -1,35 +1,91 @@
 <!doctype html>
 <html lang="es">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cord · WebKernel</title>
-<style>
-body{background:#0b1117;color:#dae4eb;font:16px/1.6 monospace;max-width:46rem;margin:10vh auto;padding:1rem}
-small,output{color:#67e4b1}input,button{font:inherit;border:1px solid #405065;padding:.6rem;color:inherit;background:#141f2b}
-input{flex:1;min-width:0}form{display:flex}button{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere}
-</style>
-<small>CORD / WEBKERNEL &nbsp; 0.1</small>
-<h1>Laboratorio Wasm</h1>
-<p>Este filtro convierte letras ASCII a mayúsculas en un proceso independiente y guarda el resultado en <code>/result.txt</code>.</p>
-<form><input aria-label="Entrada" value="hola desde cord"><button disabled>Ejecutar ↗</button></form>
-<pre></pre><output></output>
-<script type="module">
-import {Kernel} from './kernel.js'
-const status=document.querySelector('output')
-try {
-  const k=await Kernel.boot()
-  const data=new Uint8Array(await (await fetch('./upper.wasm')).arrayBuffer())
-  k.fs.apply([{op:'write',path:'/upper',data}])
-  document.querySelector('button').disabled=false
-  document.querySelector('form').onsubmit=async e=>{
-    e.preventDefault()
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cord · WebKernel</title>
+  <style>
+    body {
+      background: #0b1117;
+      color: #dae4eb;
+      font: 16px/1.6 monospace;
+      max-width: 46rem;
+      margin: 10vh auto;
+      padding: 1rem;
+    }
+    small,
+    output {
+      color: #67e4b1;
+    }
+    input,
+    button {
+      font: inherit;
+      border: 1px solid #405065;
+      padding: 0.6rem;
+      color: inherit;
+      background: #141f2b;
+    }
+    input {
+      flex: 1;
+      min-width: 0;
+    }
+    form {
+      display: flex;
+    }
+    button {
+      cursor: pointer;
+    }
+    pre {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+  </style>
+  <small>CORD / WEBKERNEL &nbsp; 0.2</small>
+  <h1>Laboratorio Wasm</h1>
+  <p>
+    Este filtro convierte letras ASCII a mayúsculas en un proceso independiente
+    y guarda el resultado en <code>/result.txt</code>.
+  </p>
+  <form>
+    <input aria-label="Entrada" value="hola desde cord" /><button disabled>
+      Ejecutar ↗
+    </button>
+  </form>
+  <pre></pre>
+  <output></output>
+  <script type="module">
+    import { Kernel } from './kernel.js'
+    const status = document.querySelector('output')
     try {
-      const r=await k.pipeline(['/upper'],{stdin:document.querySelector('input').value,out:'/result.txt'})
-      document.querySelector('pre').textContent=r.error??k.fs.text('/result.txt')
-      status.textContent='PID '+r.pid+' · exit '+r.code+' · '+r.elapsed.toFixed(2)+' ms'
-    } catch(e){status.textContent=e.message}
-  }
-  document.querySelector('form').requestSubmit()
-} catch(e){status.textContent=e.message}
-</script>
+      const k = await Kernel.boot()
+      const data = new Uint8Array(
+        await (await fetch('./upper.wasm')).arrayBuffer(),
+      )
+      k.fs.apply([{ op: 'write', path: '/upper', data }])
+      document.querySelector('button').disabled = false
+      document.querySelector('form').onsubmit = async (e) => {
+        e.preventDefault()
+        try {
+          const r = await k.pipeline(['/upper'], {
+            stdin: document.querySelector('input').value,
+            out: '/result.txt',
+          })
+          document.querySelector('pre').textContent =
+            r.error ?? k.fs.text('/result.txt')
+          status.textContent =
+            'PID ' +
+            r.pid +
+            ' · exit ' +
+            r.code +
+            ' · ' +
+            r.elapsed.toFixed(2) +
+            ' ms'
+        } catch (e) {
+          status.textContent = e.message
+        }
+      }
+      document.querySelector('form').requestSubmit()
+    } catch (e) {
+      status.textContent = e.message
+    }
+  </script>
 </html>
