@@ -1,6 +1,6 @@
 // Worker-local cache. Compare actual bytes so mutations never reuse stale code.
-const entries = []
-export async function compile(bytes) {
+const entries: { bytes: Uint8Array; module: WebAssembly.Module }[] = []
+export async function compile(bytes: Uint8Array) {
   const index = entries.findIndex(
     (e) =>
       e.bytes.length === bytes.length &&
@@ -11,7 +11,7 @@ export async function compile(bytes) {
     entries.unshift(hit)
     return hit.module
   }
-  const module = await WebAssembly.compile(bytes)
+  const module = await WebAssembly.compile(bytes as Uint8Array<ArrayBuffer>)
   if (bytes.length <= 262144) {
     entries.unshift({ bytes, module })
     if (entries.length > 4) entries.pop()

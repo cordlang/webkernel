@@ -1,6 +1,7 @@
-export function stringTable(view, values) {
+import type { View, Bytes } from '../types.js'
+export function stringTable(view: View, values: Bytes[]) {
   return {
-    sizes(count, size) {
+    sizes(count: number, size: number) {
       const v = view()
       v.setUint32(count, values.length, true)
       v.setUint32(
@@ -10,7 +11,7 @@ export function stringTable(view, values) {
       )
       return 0
     },
-    get(table, ptr) {
+    get(table: number, ptr: number) {
       const v = view()
       for (const value of values) {
         v.setUint32(table, ptr, true)

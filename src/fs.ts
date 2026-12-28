@@ -1,4 +1,6 @@
-function pathOf(path) {
+import type { Bytes, Snapshot, FileChange, VolumeRight } from './types.js'
+import { scope } from './storage/scope.js'
+function pathOf(path: string): string {
   if (
     typeof path !== 'string' ||
     !path.startsWith('/') ||
@@ -6,7 +8,7 @@ function pathOf(path) {
     path.includes('\0')
   )
     throw Error('EINVAL')
-  const parts = []
+  const parts: string[] = []
   for (const part of path.split('/')) {
     if (part === '..') {
       if (!parts.pop()) throw Error('EACCES')
@@ -14,10 +16,13 @@ function pathOf(path) {
   }
   return '/' + parts.join('/')
 }
-const parent = (p) => p.slice(0, p.lastIndexOf('/')) || '/'
-const bytes = (s) => new TextEncoder().encode(s)
+const parent = (p: string) => p.slice(0, p.lastIndexOf('/')) || '/'
+const bytes = (s: string) => new TextEncoder().encode(s)
 export class Volume {
-  #tree = new Map([['/', null]])
+  scope(path: string, rights: VolumeRight[]) {
+    return scope(this, pathOf(path), rights)
+  }
+  #tree = new Map<string, Bytes | null>([['/', null]])
   #size = 0
   get usedBytes() {
     return this.#size
@@ -26,24 +31,24 @@ export class Volume {
   get version() {
     return this.#version
   }
-  #entry(path) {
+  #entry(path: string) {
     const value = this.#tree.get(pathOf(path))
     if (value === undefined) throw Error('ENOENT')
     return value
   }
-  stat(path) {
+  stat(path: string) {
     const value = this.#entry(path)
     return {
       type: value === null ? 'directory' : 'file',
       size: value?.length ?? 0,
     }
   }
-  read(path) {
+  read(path: string) {
     const data = this.#entry(path)
     if (!data) throw Error('EISDIR')
     return data.slice()
   }
-  text(path) {
+  text(path: string) {
     return new TextDecoder().decode(this.read(path))
   }
   list(path = '/') {
@@ -54,7 +59,7 @@ export class Volume {
       .sort()
   }
   // Immutable file buffers make a shallow map copy sufficient for rollback.
-  apply(changes, expected = this.version) {
+  apply(changes: FileChange[], expected = this.version) {
     if (expected !== this.version) throw Error('ESTALE')
     const next = new Map(this.#tree)
     let size = this.#size
@@ -114,7 +119,7 @@ export class Volume {
     this.#tree = next
     return ++this.#version
   }
-  snapshot() {
+  snapshot(): Snapshot {
     return [...this.#tree]
       .slice(1)
       .map(([path, data]) =>
@@ -123,7 +128,7 @@ export class Volume {
           : { op: 'mkdir', path },
       )
   }
-  restore(snapshot, expected = this.version) {
+  restore(snapshot: FileChange[], expected = this.version) {
     const fresh = new Volume()
     fresh.apply(snapshot)
     if (expected !== this.version) throw Error('ESTALE')

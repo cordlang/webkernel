@@ -38,3 +38,28 @@ test('byte accounting survives failed edits, restore and deletion', () => {
   fs.apply([{ op: 'remove', path: '/x' }])
   expect(fs.usedBytes).toBe(0)
 })
+
+test('scoped edits cannot escape or remove the granted root', () => {
+  const fs = new Volume()
+  fs.apply([{ op: 'mkdir', path: '/project' }])
+  const agent = fs.scope('/project', ['list', 'write', 'rename', 'remove'])
+  agent.apply([{ op: 'write', path: 'a', data: 'ok' }])
+  expect(agent.list()).toEqual(['a'])
+  expect(() => agent.read('a')).toThrow('EACCES')
+  expect(() =>
+    agent.apply([{ op: 'rename', path: 'a', to: '../other' }]),
+  ).toThrow('EACCES')
+  expect(() => agent.apply([{ op: 'remove', path: '.' }])).toThrow('EBUSY')
+  expect(fs.text('/project/a')).toBe('ok')
+})
+
+import { seal, verify } from '../web/storage/integrity.js'
+test('legacy migration and checksum failure on same-length damage', async () => {
+  const v = new Volume()
+  v.apply([{ op: 'write', path: '/x', data: 'value' }])
+  expect((await verify(pack(v, 8), true)).revision).toBe(8)
+  const { blob } = await seal(v, 9)
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  bytes[bytes.length - 1] ^= 1
+  await expect(verify(new Blob([bytes]))).rejects.toThrow('EIO')
+})

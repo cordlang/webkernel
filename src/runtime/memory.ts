@@ -1,6 +1,6 @@
 // Inspect only the memory section. The engine validates the complete binary.
 // No memory imports are supplied. Refuse unbounded, shared and memory64 guests.
-export function checkMemory(bytes, maxPages) {
+export function checkMemory(bytes: Uint8Array, maxPages: number) {
   let offset = 8
   function u32() {
     let value = 0

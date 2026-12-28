@@ -1,7 +1,8 @@
+import type { FileChange, Bytes } from '../types.js'
 // Single-file format: little-endian header length, UTF-8 manifest, raw payloads.
-export function pack(volume, revision) {
-  const entries = [],
-    chunks = []
+export function pack(volume: import('../fs.js').Volume, revision: number) {
+  const entries: [string, number | null][] = [],
+    chunks: Bytes[] = []
   for (const { path, data } of volume.snapshot()) {
     entries.push([path, data?.length ?? null])
     if (data) chunks.push(data)
@@ -13,7 +14,7 @@ export function pack(volume, revision) {
   prefix.setUint32(0, manifest.length, true)
   return new Blob([prefix, manifest, ...chunks])
 }
-export async function unpack(blob) {
+export async function unpack(blob: Blob) {
   if (blob.size < 4 || blob.size > 128 * 1024 * 1024) throw Error('EIO')
   const bytes = await blob.arrayBuffer()
   const length = new DataView(bytes).getUint32(0, true)
@@ -30,14 +31,16 @@ export async function unpack(blob) {
   )
     throw Error('EIO')
   let pos = 4 + length
-  const changes = entries.map(([path, n]) => {
-    if (n === null) return { op: 'mkdir', path }
-    if (!Number.isSafeInteger(n) || n < 0 || pos + n > bytes.byteLength)
-      throw Error('EIO')
-    const data = new Uint8Array(bytes, pos, n)
-    pos += n
-    return { op: 'write', path, data }
-  })
+  const changes: FileChange[] = entries.map(
+    ([path, n]: [string, number | null]) => {
+      if (n === null) return { op: 'mkdir', path }
+      if (!Number.isSafeInteger(n) || n < 0 || pos + n > bytes.byteLength)
+        throw Error('EIO')
+      const data = new Uint8Array(bytes, pos, n)
+      pos += n
+      return { op: 'write', path, data }
+    },
+  )
   if (pos !== bytes.byteLength) throw Error('EIO')
   return { revision, changes }
 }

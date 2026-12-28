@@ -1,10 +1,10 @@
 // Cache workers only after a normal reply. Traps, timeout and kill discard them.
 export class WorkerPool {
-  #idle = []
+  #idle: Worker[] = []
   #capacity
   created = 0
   reused = 0
-  constructor(capacity) {
+  constructor(capacity: number) {
     if (!Number.isInteger(capacity) || capacity < 0 || capacity > 16)
       throw Error('EINVAL')
     this.#capacity = capacity
@@ -20,7 +20,7 @@ export class WorkerPool {
       type: 'module',
     })
   }
-  release(worker, healthy) {
+  release(worker: Worker | undefined, healthy: boolean) {
     if (!worker) return
     worker.onmessage = worker.onerror = worker.onmessageerror = null
     if (!healthy || this.#idle.length >= this.#capacity) worker.terminate()

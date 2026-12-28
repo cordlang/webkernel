@@ -4,6 +4,7 @@
   <script type="module">
     import { exercise } from './exercise.js'
     import { Kernel } from '../web/kernel.js'
+    import { interactive } from './interactive.js'
     async function persistence() {
       const storage = crypto.randomUUID()
       const dir = await navigator.storage.getDirectory()
@@ -21,13 +22,45 @@
           (e) => e.message === 'ESTALE',
         )
         if (!stale) throw Error('lost update')
+        const key = 'cord-' + storage + '.wk'
+        async function damage(name) {
+          const handle = await dir.getFileHandle(name)
+          const bytes = new Uint8Array(
+            await (await handle.getFile()).arrayBuffer(),
+          )
+          bytes[bytes.length - 1] ^= 1
+          const writer = await handle.createWritable()
+          await writer.write(bytes)
+          await writer.close()
+        }
+        first.fs.apply([{ op: 'write', path: '/bin', data: 'updated' }])
+        await first.save()
+        await damage(key + '.b')
+        const restored = await Kernel.boot({ storage })
+        if (!restored.stats().recovered || restored.fs.read('/bin')[1] !== 255)
+          throw Error('recovery')
+        await restored.save()
+        if ((await Kernel.boot({ storage })).stats().recovered)
+          throw Error('repair')
+        await damage(key)
+        await damage(key + '.b')
+        if (
+          !(await Kernel.boot({ storage }).then(
+            () => false,
+            (e) => e.message === 'EIO',
+          ))
+        )
+          throw Error('double corruption')
       } finally {
+        await dir.removeEntry('cord-' + storage + '.wk.b').catch(() => {})
         await dir.removeEntry('cord-' + storage + '.wk')
       }
     }
     try {
+      await interactive()
       await persistence()
-      document.body.textContent = (await exercise()) + ' · OPFS OK'
+      document.body.textContent =
+        (await exercise()) + ' · IPC + OPFS recovery OK'
     } catch (e) {
       document.body.textContent = 'FAIL ' + e.stack
     }

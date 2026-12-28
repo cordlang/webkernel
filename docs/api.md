@@ -66,3 +66,53 @@ project.close()
 ```
 
 En el navegador, usa el mismo origen y nombre para reabrir. Nombres de 1 a 64 letras ASCII, números, guiones o guiones bajos. Se requieren OPFS y Web Locks. Sin storage el volumen es efímero. El guardado es explícito. Compara version con fs.version para saber si quedaron cambios locales posteriores. Si otra instancia guardó antes, save rechaza con ESTALE. Conserva tu snapshot, vuelve a abrir el volumen y concilia los cambios antes de volver a guardar. El navegador puede aplicar cuotas o borrar los datos del sitio.
+
+## IPC persistente
+
+Con la demo en /web/, el siguiente comando Wasm mantiene la misma instancia entre lecturas. Para servirlo fuera del servidor de desarrollo habilita HTTPS y las cabeceras Cross-Origin-Opener-Policy con same-origin y Cross-Origin-Embedder-Policy con require-corp. Sin SharedArrayBuffer, ipc devuelve ENOTSUP. El modo por lotes sigue disponible.
+
+```js
+const { Kernel } = await import('./kernel.js')
+const kernel = await Kernel.boot()
+const echo = new Uint8Array(await (await fetch('./echo.wasm')).arrayBuffer())
+const job = kernel.spawn(echo, { ipc: true, group: 42, timeout: 10000 })
+const decode = new TextDecoder()
+job.port.onData((data, fd) => console.log(fd, decode.decode(data, { stream: true })))
+await job.port.write('primera lectura\n')
+await job.port.write('segunda lectura\n')
+job.port.end()
+console.log(await job.done)
+kernel.close()
+```
+
+Usa spawn con un comando WASI y sin stdin inicial. Cada bloque admite hasta 64 KiB. Espera la promesa de write antes del siguiente envío o recibirás EAGAIN. end indica EOF después de consumir la última escritura. Escribir tras el cierre devuelve EPIPE. onData devuelve una función de desuscripción. El resultado final conserva stdout y stderr. El timeout abarca toda la sesión, incluidas esperas de entrada.
+
+## Grupos y presupuestos
+
+El grupo predeterminado es el PID. Usa un número positivo en group para compartirlo. members devuelve los PID activos del grupo. signal(pid, 'TERM') y signalGroup(group, 'INT') terminan procesos activos de inmediato. INT, TERM y KILL producen códigos 130, 143 y 137. Las tareas pendientes todavía no tienen PID y se cancelan con AbortSignal.
+
+```js
+const limited = await Kernel.boot({
+  limits: { processes: 4, pages: 1024, output: 262144 }
+})
+console.log(limited.stats().resources)
+```
+
+Valores predeterminados de 16 procesos, 4096 páginas de 64 KiB y 1 MiB de salida. Cada tarea reserva maxPages y limit al iniciar, y libera ambas cantidades al terminar. EDQUOT indica una petición superior al presupuesto total. Si cabe pero faltan recursos libres, spawn devuelve EAGAIN y run espera en orden FIFO.
+
+## Directorios y permisos
+
+```js
+kernel.fs.apply([{ op: 'mkdir', path: '/work' }])
+const agent = kernel.fs.scope('/work', ['write', 'list', 'read'])
+agent.apply([{ op: 'write', path: 'file', data: 'hola' }])
+const options = { directories: { 3: { path: '/work', rights: ['read', 'list', 'stat'] } } }
+```
+
+Entrega al agente solo la fachada agent. Acepta rutas relativas y permisos independientes para read, stat, list, mkdir, write, append, remove y rename. La raíz no se puede mover ni eliminar desde la fachada. Quien tenga acceso al kernel completo conserva control del volumen.
+
+Para invitados WASI pasa options a spawn o run. Los descriptores 3 a 34 se comparten con files. Cada preapertura concede acceso a los hijos directos. list permite enumerar, stat consultar metadatos por nombre y read abrir copias de archivos de lectura. Los archivos abiertos pueden solicitar lectura, desplazamiento, posición y metadatos. No se admiten escrituras, rutas anidadas ni ascensos. El presupuesto conjunto de copias y nombres es de 1 MiB.
+
+## Recuperación
+
+save alterna dos revisiones. La primera escritura crea una copia y la segunda permite recuperar la anterior. Si una está dañada, boot usa la válida y stats().recovered informa del incidente al montar. Revisa los archivos y guarda para regenerar la copia dañada. Si ambas fallan, boot devuelve EIO sin reinicializar el volumen. La imagen de 0.2 se puede leer en el primer archivo, aunque carece de suma de verificación. Evita abrir el mismo volumen con versiones diferentes a la vez.

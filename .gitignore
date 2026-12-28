@@ -1,2 +1,4 @@
 .codex/
 web/*.wasm
+node_modules/
+web/**/*.js
