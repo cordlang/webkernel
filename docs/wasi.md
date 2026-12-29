@@ -1,52 +1,63 @@
 # Compatibilidad con WASI Preview 1
 
-El runtime implementa un subconjunto del espacio de nombres `wasi_snapshot_preview1`. Un comando exporta `_start` y, si intercambia bytes, una memoria local llamada `memory`. Los filtros Cord usan una ABI separada. No se inyectan importaciones de red ni funciones del sistema anfitrión.
+El runtime implementa 37 funciones de `wasi_snapshot_preview1`; no es una implementación completa de Preview 1. Los comandos exportan `_start` y, si necesitan memoria, una memoria local `memory`. El filtro Cord usa una ABI separada. El kernel no importa sockets ni APIs del sistema anfitrión en el módulo invitado.
 
 ## Copiar datos a un directorio autorizado
 
-El programa [copy.wat](../core/copy.wat) abre el archivo result mediante el descriptor 3, espera a que stdin tenga datos, escribe bloques y cierra el archivo al recibir EOF. Se puede probar desde la consola de la demo en /web/.
+[copy.wat](../core/copy.wat) abre `result` mediante el descriptor preabierto 3, espera datos, escribe bloques y termina al recibir EOF.
 
 ```js
-const { Kernel } = await import('./kernel.js')
-const k = await Kernel.boot()
-const copy = new Uint8Array(await (await fetch('./copy.wasm')).arrayBuffer())
-k.fs.apply([{ op: 'mkdir', path: '/out' }])
+const { Kernel } = await import("./kernel.js");
+const k = await Kernel.boot();
+const copy = new Uint8Array(await (await fetch("./copy.wasm")).arrayBuffer());
+k.fs.apply([{ op: "mkdir", path: "/out" }]);
 const result = await k.run(copy, {
-  stdin: 'hola desde WASI',
-  directories: { 3: { path: '/out', rights: ['write', 'create'] } },
-  allowImports: ['path_open', 'poll_oneoff', 'fd_read', 'fd_write', 'fd_close', 'proc_exit']
-})
-if (result.code === 0) console.log(k.fs.text('/out/result'))
-else console.error(result.code, result.error)
-k.close()
+  stdin: "hola desde WASI",
+  directories: { 3: { path: "/out", rights: ["write", "create"] } },
+  allowImports: [
+    "path_open",
+    "poll_oneoff",
+    "fd_read",
+    "fd_write",
+    "fd_close",
+    "proc_exit",
+  ],
+});
+if (result.code === 0) console.log(k.fs.text("/out/result"));
+else console.error(result.code, result.error);
+k.close();
 ```
-
-## Contrato de archivos
-
-- Los descriptores 0, 1 y 2 son los canales estándar. files y directories comparten los números 3 a 34. Los archivos de files son copias de solo lectura. Cada proceso puede tener hasta 256 archivos abiertos adicionales.
-- El programa recibe copias de los datos concedidos al enviarse la tarea. Hasta 1 MiB en archivos y nombres y 4096 entradas de directorio. Se permiten nombres directos, con un prefijo opcional `./`. Se rechazan los ascensos, separadores internos y nombres absolutos.
-- El volumen recibe un lote de hasta 256 archivos modificados con un máximo conjunto de 1 MiB de contenido final por transacción. El host vuelve a comprobar cada nombre y permiso. La publicación exige código cero y la misma versión del volumen. Si cambió, se informa del código 126 con error ESTALE. El conflicto es global, incluso para ediciones en archivos distintos.
-- Una salida con error, un trap, timeout o cancelación descarta el lote. El programa debe comprobar los códigos de error de sus propias llamadas WASI. Un error recuperable ignorado por el programa no impide que termine con cero. La salida en vivo que ya vio el consumidor no se revierte.
-- fd_sync y fd_datasync validan derechos sobre el archivo en memoria. Solo `kernel.save()` guarda en OPFS después de publicar el lote.
 
 ## Funciones disponibles
 
-| Área | Funciones | Alcance |
-|---|---|---|
-| Inicio y salida | args_get, args_sizes_get, environ_get, environ_sizes_get, proc_exit | Argumentos y entorno explícitos |
-| Entrada y salida | fd_read, fd_write, fd_pread, fd_pwrite, fd_seek, fd_tell, fd_close | Hasta 1024 vectores por llamada. Las variantes posicionales conservan el cursor |
-| Directorios | fd_prestat_get, fd_prestat_dir_name, fd_readdir, path_open, path_filestat_get | Lectura, creación, exclusividad y truncado de archivos directos |
-| Descriptores | fd_fdstat_get, fd_fdstat_set_rights, fd_fdstat_set_flags, fd_filestat_get, fd_filestat_set_size | Los derechos solo se reducen. Se admite APPEND |
-| Archivos en memoria | fd_allocate, fd_advise, fd_sync, fd_datasync | Extensión con ceros, consejo sin efecto físico y validación de derechos |
-| Tiempo y eventos | clock_res_get, clock_time_get, poll_oneoff, sched_yield | Tiempo real y monotónico. Hasta 1024 suscripciones por llamada. sched_yield es un punto de compatibilidad sin cambio de turno garantizado |
-| Aleatoriedad | random_get | Web Crypto del entorno |
+| Área                    | Funciones                                                                                                                                                                                                     | Alcance                                                                                           |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Inicio y salida         | `args_get`, `args_sizes_get`, `environ_get`, `environ_sizes_get`, `proc_exit`                                                                                                                                 | Argumentos y entorno explícitos por tarea                                                         |
+| Entrada y salida        | `fd_read`, `fd_write`, `fd_pread`, `fd_pwrite`, `fd_seek`, `fd_tell`, `fd_close`                                                                                                                              | Hasta 1024 vectores por llamada; las operaciones posicionales no mueven el cursor                 |
+| Metadatos de descriptor | `fd_fdstat_get`, `fd_fdstat_set_rights`, `fd_fdstat_set_flags`, `fd_filestat_get`, `fd_filestat_set_size`                                                                                                     | Los permisos solo se reducen; APPEND está disponible                                              |
+| Archivos en memoria     | `fd_allocate`, `fd_advise`, `fd_sync`, `fd_datasync`                                                                                                                                                          | Extensión con ceros; advice no cambia el almacenamiento; sync valida permisos                     |
+| Preaperturas y rutas    | `fd_prestat_get`, `fd_prestat_dir_name`, `fd_readdir`, `path_open`, `path_filestat_get`, `path_create_directory`, `path_remove_directory`, `path_unlink_file`, `path_rename`, `path_symlink`, `path_readlink` | Rutas anidadas, permisos por preapertura, enlaces simbólicos acotados y publicación transaccional |
+| Tiempo y eventos        | `clock_res_get`, `clock_time_get`, `poll_oneoff`, `sched_yield`                                                                                                                                               | Relojes real y monotónico, entrada, salida y temporizadores                                       |
+| Aleatoriedad            | `random_get`                                                                                                                                                                                                  | Web Crypto del entorno                                                                            |
 
-poll_oneoff informa de datos disponibles, fin de entrada, descriptores inválidos y temporizadores absolutos o relativos. Las esperas bloqueantes necesitan SharedArrayBuffer en un Worker. Sin él, una espera que no se puede resolver inmediatamente devuelve NOTSUP. El servidor de desarrollo configura las cabeceras de aislamiento.
+`fd_prestat_*` describe los directorios concedidos. Los números 3 a 34 aceptan archivos copiados o directorios. El runtime puede asignar hasta 256 descriptores abiertos adicionales. Las rutas invitadas son relativas a la preapertura: se rechazan rutas absolutas, escapes de raíz y separadores Windows. `path_open` solo sigue el último enlace si se indica `SYMLINK_FOLLOW`; los enlaces rotos devuelven NOTFOUND. Los enlaces creados por WASI deben ser relativos y permanecer dentro del directorio concedido. El host vuelve a comprobar el límite antes de publicar el lote.
 
-Los punteros fuera de la memoria devuelven FAULT (21) cuando falla la comprobación de rango. Un descriptor inexistente devuelve BADF (8). Los permisos insuficientes de archivo devuelven NOTCAPABLE (76). Los módulos con importaciones no autorizadas fallan al enlazar, antes de ejecutar el comando.
+Los derechos posibles son `read`, `list`, `stat`, `write`, `create` y `symlink`. `write` modifica archivos ya presentes; `create` requiere también `write` y permite crear archivos y directorios; `symlink` habilita creación de enlaces. `read` y `list` entregan copias del estado capturado al comenzar el proceso. Las concesiones de escritura superpuestas se rechazan.
 
-## Verificación independiente con C
+## Transacciones y límites
 
-Con Zig 0.13.0 disponible como zig en PATH o mediante la variable ZIG, ejecuta `bun run test:c`. El script compila [roundtrip.c](../tests/fixtures/roundtrip.c) con wasi-libc en una carpeta temporal. Comprueba el rechazo sin directorio, después abre, escribe, cierra y relee el archivo con permisos. Compara stdout y el volumen. El compilador es opcional y no forma parte del runtime.
+- Cada tarea recibe una copia aislada del contexto. El total de archivos, datos y nombres concedidos no supera 1 MiB; el árbol de la preapertura no supera 4096 entradas.
+- WASI mantiene los cambios en una transacción local. El host publica hasta 256 cambios y 1 MiB de datos por lote solo si el comando finaliza con código cero y el volumen conserva la versión capturada al iniciar.
+- El host vuelve a validar permisos y rutas. Un conflicto de versión devuelve `code: 126` y `error: 'ESTALE'`. Errores, traps, timeout y cancelación descartan la transacción.
+- Una llamada WASI que devuelve error no aborta automáticamente el programa: el invitado debe comprobar su resultado.
+- `fd_sync` y `fd_datasync` validan derechos sobre el volumen en memoria. OPFS se actualiza solo cuando la aplicación llama a `kernel.save()`.
 
-Se exige un máximo explícito para la memoria y para cada tabla. La prueba de C configura 32 MiB y solicita 512 páginas. Los programas que necesitan memoria importada, tablas sin límite, sockets, enlaces, rutas anidadas, borrado o renombrado mediante WASI requieren trabajo adicional.
+`poll_oneoff` informa de entrada, EOF, descriptores inválidos y temporizadores absolutos o relativos. La espera bloqueante ocurre dentro de un Worker. Requiere `SharedArrayBuffer`, servido con `Cross-Origin-Opener-Policy: same-origin` y `Cross-Origin-Embedder-Policy: require-corp`. Sin estas condiciones, la espera que no puede completarse de inmediato devuelve NOTSUP. `sched_yield` está presente por compatibilidad y no garantiza cambiar de proceso.
+
+Los errores de puntero fuera de memoria devuelven FAULT (21), descriptor inexistente BADF (8) y permiso insuficiente NOTCAPABLE (76). Las importaciones se enlazan contra una lista explícita: las funciones ausentes, namespaces ajenos y nombres heredados del prototipo se rechazan antes de ejecutar el módulo.
+
+## Interoperabilidad C
+
+Con Zig 0.13.0 en `PATH` o en `ZIG`, ejecuta `bun run test:c`. El script compila [roundtrip.c](../tests/fixtures/roundtrip.c) con wasi-libc en una carpeta temporal; comprueba denegación sin preapertura y luego `fopen`, escritura, lectura y stdout. Zig no es una dependencia de ejecución.
+
+Memorias lineales y tablas deben declarar un máximo explícito dentro del presupuesto de la tarea. No se admiten memorias compartidas, memoria importada, referencias externas ni tablas sin máximo. Quedan fuera de esta matriz `path_link`, `fd_renumber`, sockets WASI, WASI Preview 2/componentes, `fork` y procesos invitados de Node.js/Bun.

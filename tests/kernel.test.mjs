@@ -36,6 +36,11 @@ test('atomic edits, normalized paths, stale versions and snapshots', () => {
   )
   assert.equal(v.text('/d/./x'), 'abc')
   assert.throws(() => v.apply([write('/../bad', '')]), /EACCES/)
+  assert.throws(() => v.apply([write('/bad\0path', '')]), /EINVAL/)
+  assert.throws(
+    () => v.apply([{ op: 'symlink', path: '/d/link', target: 'bad\0target' }]),
+    /EINVAL/,
+  )
   assert.throws(() => v.apply([], 0), /ESTALE/)
   v.apply([write('/d/x', 'changed')])
   v.restore(snap)

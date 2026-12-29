@@ -2,41 +2,40 @@
 
 ## Fronteras
 
-El módulo kernel.wat ocupa 444 bytes compilado. Su memoria fija de 17 páginas contiene una página de control y 16 FIFO de 64 KiB. El supervisor TypeScript conserva la propiedad exclusiva de esa memoria y coordina PID, cuotas, eventos y Workers. Los temporizadores dependen de la planificación del navegador.
+El núcleo de control en WAT ocupa 444 bytes compilado. Su memoria fija de 17 páginas contiene una página de control y 16 FIFO de 64 KiB. El supervisor TypeScript conserva el control de PID, cuotas, eventos y Workers. Los procesos invitados corren en Workers con memoria Wasm acotada; el hilo de UI no espera en lecturas de IPC.
 
-El Worker recibe una copia del programa y la entrada. Reutiliza hasta cuatro módulos compilados de hasta 256 KiB cada uno, comprobando igualdad de bytes. Solo conserva módulos compilados, crea una instancia y descriptores nuevos por tarea y transfiere las salidas al supervisor. Una cancelación, un timeout o un fallo descarta el Worker.
+Cada ejecución recibe una instancia y una tabla WASI nuevas. El pool puede guardar Workers saludables y reutiliza hasta cuatro módulos compilados de 256 KiB o menos, verificando sus bytes. La caché conserva código compilado, nunca memoria, globals, descriptores ni estado del invitado. Cancelación, timeout y fallos descartan el Worker.
 
-El volumen usa un mapa transaccional y búferes de archivo inmutables. Cada guardado OPFS alterna entre dos imágenes completas con firma de formato, suma SHA-256, longitud de cabecera, manifiesto JSON y contenido binario. Un bloqueo por nombre serializa la comprobación de revisión y la publicación mediante createWritable. Al abrir, se selecciona la revisión válida más reciente. La verificación detecta daños accidentales. No autentica al escritor.
+La cola admite prioridades, FIFO en empate, deadline y adelantamientos limitados. Puede usar memoria libre para tareas pequeñas sin dejar indefinidamente esperando a una carga grande. El scheduler no interrumpe una tarea Wasm que ya está ejecutándose; el timeout termina su Worker.
 
-## ABI
+El volumen mantiene un árbol transaccional en memoria con archivos, directorios y enlaces simbólicos. Antes de confirmar cambios WASI, el supervisor comprueba la versión, la concesión y que ningún enlace atraviese la raíz. OPFS usa dos imágenes alternas con cabecera, revisión, suma SHA-256, manifiesto y carga binaria. El lector conserva la compatibilidad con el formato anterior. El hash detecta corrupción accidental, no autentica el escritor.
 
-- Filtro Cord v1. Exporta memory y filter(i32) → i32. Lee desde la dirección cero y devuelve la longitud escrita desde cero. upper transforma solo ASCII.
-- [WASI Preview 1](wasi.md) admite comandos con _start y memoria exportada. El supervisor prepara los permisos y los datos. El Worker materializa una tabla de descriptores independiente por instancia y acumula las escrituras hasta que termina el programa. El supervisor comprueba los permisos y la versión del volumen antes de publicar los cambios.
-- Los descriptores 0, 1 y 2 corresponden a stdin, stdout y stderr. Los números 3 a 34 pueden recibir copias de archivos de solo lectura por un total de 1 MiB. No se heredan variables del sistema. Máximo 256 argumentos y 256 variables, con 16384 unidades UTF-16 combinadas contando terminadores.
-- WABT compila y valida kernel.wat, upper.wat, echo.wat y copy.wat durante el build. El runtime no necesita WABT.
+`kernel.http()` es una capacidad aparte. Filtra origen exacto, método, duración, concurrencia y bytes; usa credenciales omitidas y no sigue redirecciones. Los controles de CORS y mixed content siguen perteneciendo al navegador.
 
-## Pruebas y rendimiento
+## ABI y límites
 
-bun test compila las fuentes y prueba el núcleo, el supervisor, la cola, el volumen y las funciones WASI. tests/browser.html ejecuta los casos de procesos e IPC, copia por WASI, cuota, cancelación y conflicto. También comprueba recuperación y detección de daños en OPFS. Utiliza un nombre temporal y borra el archivo de prueba al terminar.
+- Filtro Cord v1: `memory` y `filter(i32) -> i32`; `upper` convierte ASCII.
+- WASI Preview 1: subconjunto de 37 funciones enumeradas en [wasi.md](wasi.md). No se inyectan funciones de red, memoria compartida ni APIs del host.
+- `kernel.runner()` fija los programas, grupo, permisos y funciones importables de una herramienta para agentes. `revoke()` cancela y libera sus trabajos.
+- `pipeline()` conecta filtros por la salida capturada de cada etapa. `stream()` conserva backpressure entre bloques. La cadena es secuencial, no una topología de procesos concurrentes con pipes POSIX.
+- El límite por tarea cubre páginas de memoria lineal, bytes de entrada/salida y recursos declarados de tabla. No cuenta instrucciones, pila nativa, código JIT ni todas las reservas del navegador. Ejecuta módulos de confianza y configura presupuestos según el origen.
+- La red se ofrece por HTTP de alto nivel. No hay DNS configurable ni TCP/UDP/WASI sockets dentro del invitado.
 
-### Contención de recursos
+## Pruebas
 
-`bun run bench:queue` configura dos puestos y cuatro páginas. Un comando echo interactivo ocupa tres páginas durante 150 ms. A continuación se encolan un proceso que requiere cuatro y cuatro filtros que requieren una página cada uno. El script comprueba la salida y mide la terminación de los filtros desde su envío.
+`bun run verify` comprueba los tipos estrictos y ejecuta los tests del supervisor, recursos, capacidades, scheduler, WASI, volumen, checkpoint y HTTP. `bun run build` valida WAT y genera JS/Wasm. `bun run test:c` comprueba interoperabilidad C con Zig 0.13.0. `tests/browser.html` prueba Chromium, IPC, transacciones y recuperación OPFS; se requiere aislamiento de origen para IPC bloqueante.
 
-| Versión | Filtros terminados antes de liberar echo | Latencia de los filtros |
-|---|---:|---:|
-| 0.3 con FIFO, una ejecución | 0 de 4 | 154,46 a 157,42 ms |
-| 0.4 con adelantamientos limitados, tres ejecuciones | 4 de 4 en cada ejecución | 6,12 a 11,05 ms |
+`bun run bench` mide cien ejecuciones de un filtro de tres bytes tras cinco calentamientos, con el pool desactivado y con dos Workers. Corrida local con Bun 1.5.0:
 
-Mediciones locales en Linux con Bun 1.5.0. El bloqueo de 150 ms es artificial. La mejora refleja tiempo de espera evitado cuando queda capacidad libre. No permite inferir una mejora general de cómputo ni una comparación con WebContainer.
+| Pool |     p50 |      p95 | Workers creados | Reutilizados |
+| ---: | ------: | -------: | --------------: | -----------: |
+|    0 | 5,01 ms | 12,12 ms |             105 |            0 |
+|    2 | 1,11 ms |  1,61 ms |               1 |          104 |
 
-`bun run bench` mide por separado cinco calentamientos y cien ejecuciones de un filtro de tres bytes con y sin reutilización de Workers. Mide elapsed, sin incluir espera de cola ni arranque del kernel.
+El elapsed mide desde la admisión hasta recoger el resultado, con el contexto de un filtro mínimo. La medición depende del host y no se compara con WebContainer ni representa proyectos completos.
 
-## Límites actuales
+`bun run bench:queue` mide una contención artificial con dos puestos y cuatro páginas. Un proceso interactivo reserva tres páginas, una carga grande espera cuatro y cuatro filtros pequeños usan la capacidad residual. En esta corrida los cuatro filtros terminaron antes de liberar el proceso; latencias de 6,88 a 10,44 ms. Sirve para comprobar que la política aprovecha capacidad, no para estimar una carga de producción.
 
-- IPC usa SharedArrayBuffer. El Worker puede esperar con Atomics.wait. El hilo principal permanece disponible. Cada llamada a write se confirma al consumir el bloque. El canal dura hasta EOF, señal o timeout. La salida total continúa acotada.
-- Las señales finalizan el Worker. Todavía no hay manejadores de señales dentro del invitado, suspensión ni pseudoterminal.
-- WASI solo abre archivos directos de los directorios concedidos. No hay compatibilidad completa con Preview 1 ni soporte de componentes Preview 2.
-- Las reservas cubren procesos, máximos de memoria lineal y bytes de salida. Cada módulo tiene además un límite de elementos de tabla. No se contabilizan instrucciones de CPU, pila, código JIT ni toda la memoria del navegador. Usa módulos de confianza.
-- La comprobación de dos imágenes completas y el guardado consumen memoria temporal proporcional al tamaño del volumen. Para cargas grandes conviene medir un registro incremental.
-- La integración se ha probado en Chromium y Bun. Quedan por verificar Firefox y WebKit. La red virtual y la compatibilidad Node.js o Bun dentro del invitado quedan fuera de esta versión.
+## Alcance antes de la terminal
+
+El kernel v1.0 cubre ejecución y límites Wasm, transacciones, volumen persistente, capacidades para agentes, pipelines secuenciales y acceso HTTP autorizado. No implementa un sistema Unix, señales entregadas al invitado, suspensión/reanudación, árbol padre-hijo, PTY, terminal, sockets, compatibilidad Node.js/Bun dentro de Wasm ni toda la especificación WASI. Firefox y WebKit aún necesitan una pasada de validación. La terminal podrá construirse sobre estas interfaces sin convertirlas en una API de shell.

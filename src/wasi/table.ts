@@ -9,6 +9,8 @@ export interface Handle {
   flags: number
   entry?: DirectoryEntry
   directory?: Mount[1]
+  mount?: number
+  relative?: string
 }
 const handle = (kind: Handle['kind'], base: bigint): Handle => ({
   kind,
@@ -43,7 +45,13 @@ export function table(
     )
   for (const [fd, directory] of mounts) {
     const { base, inherit } = directoryRights(directory)
-    handles.set(fd, { ...handle('directory', base), directory, inherit })
+    handles.set(fd, {
+      ...handle('directory', base),
+      directory,
+      inherit,
+      mount: fd,
+      relative: '',
+    })
   }
   return { handles, journal }
 }

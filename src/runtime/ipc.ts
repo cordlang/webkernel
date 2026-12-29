@@ -25,10 +25,13 @@ export function mailbox() {
         if (data.length > 65536) throw Error('EFBIG')
         if (!data.length) return
         new Uint8Array(buffer, 4).set(data)
-        return new Promise<void>((resolve, reject) => {
-          pending = { resolve, reject }
+        const promise=new Promise<void>((resolve,reject)=>{
+          pending={resolve,reject}
           publish(data.length)
         })
+        // A supervisor may terminate the job while a producer is waiting.
+        void promise.catch(()=>{})
+        return promise
       },
       end() {
         ended = true
@@ -53,7 +56,9 @@ export function mailbox() {
     close() {
       closed = true
       publish(-1)
-      pending?.reject(Error('EPIPE'))
+      const waiting=pending
+      pending=null
+      waiting?.reject(Error('EPIPE'))
       listeners.clear()
     },
   }

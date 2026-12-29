@@ -50,7 +50,7 @@ export async function transactions() {
     const tooLarge = k.spawn(module, { ipc: true, directories })
     for (let i = 0; i < 16; i++)
       await tooLarge.port.write(new Uint8Array(65536))
-    await tooLarge.port.write('!')
+    await tooLarge.port.write('!').catch(() => {})
     tooLarge.port.end()
     check(
       (await tooLarge.done).code === 27 && k.fs.text(path) === 'host',

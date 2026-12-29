@@ -1,4 +1,4 @@
-import { runner, type RunnerPolicy } from './runtime/runner.js'
+import { runner, type RunnerPolicy } from "./runtime/runner.js";
 import type {
   BootOptions,
   SpawnOptions,
@@ -11,50 +11,52 @@ import type {
   KernelExports,
   Reply,
   RunOptions,
-} from './types.js'
-import { prepare, type Task } from './runtime/prepare.js'
-import { Resources } from './runtime/resources.js'
-import { mailbox } from './runtime/ipc.js'
-import { RunQueue } from './runtime/queue.js'
-import { plan, execute, chunks } from './runtime/pipeline.js'
-import { commit } from './storage/commit.js'
-import { mount } from './storage/opfs.js'
-import { WorkerPool } from './runtime/pool.js'
-import { Volume } from './fs.js'
+} from "./types.js";
+import { prepare, type Task } from "./runtime/prepare.js";
+import { Resources } from "./runtime/resources.js";
+import { mailbox } from "./runtime/ipc.js";
+import { RunQueue } from "./runtime/queue.js";
+import { plan, execute, chunks } from "./runtime/pipeline.js";
+import { commit } from "./storage/commit.js";
+import { mount } from "./storage/opfs.js";
+import { WorkerPool } from "./runtime/pool.js";
+import { Volume } from "./fs.js";
+import { createHttpClient } from "./net/http.js";
+import type { HttpPolicy } from "./types.js";
 
-const empty = () => new Uint8Array()
+const empty = () => new Uint8Array();
 export class Kernel extends EventTarget {
-  fs = new Volume()
-  #resources!: Resources
-  #pool!: WorkerPool
-  #save?: Awaited<ReturnType<typeof mount>>
+  fs = new Volume();
+  #resources!: Resources;
+  #pool!: WorkerPool;
+  #save?: Awaited<ReturnType<typeof mount>>;
   async save() {
-    if (!this.#save) throw Error('ENOTSUP')
-    return this.#save.save()
+    if (!this.#save) throw Error("ENOTSUP");
+    return this.#save.save();
   }
-  #core!: KernelExports
-  #active = new Map<number, (exit: Exit) => boolean>()
-  #pid = 0
-  #queue!: RunQueue
+  #core!: KernelExports;
+  #active = new Map<number, (exit: Exit) => boolean>();
+  #pid = 0;
+  #queue!: RunQueue;
   async run(module: Uint8Array, options?: RunOptions) {
-    return this.#queue.submit(this.fs, module, options)
+    return this.#queue.submit(this.fs, module, options);
   }
 
   static async boot({ poolSize = 2, storage, limits }: BootOptions = {}) {
-    const response = await fetch(new URL('./kernel.wasm', import.meta.url))
-    if (!response.ok) throw Error('Run bun run build first')
+    const response = await fetch(new URL("./kernel.wasm", import.meta.url));
+    if (!response.ok) throw Error("Run bun run build first");
     const { instance } = await WebAssembly.instantiate(
       await response.arrayBuffer(),
-    )
-    const kernel = new Kernel()
-    kernel.#resources = new Resources(limits)
+    );
+    const kernel = new Kernel();
+    kernel.#resources = new Resources(limits);
     kernel.#queue = new RunQueue(kernel.#resources, (task, waitMs) =>
       kernel.#start(task, waitMs),
-    )
-    kernel.#pool = new WorkerPool(poolSize)
-    kernel.#core = instance.exports as KernelExports
-    if (storage !== undefined) kernel.#save = await mount(kernel.fs, storage)
-    return kernel
+    );
+    kernel.#pool = new WorkerPool(poolSize);
+    kernel.#core = instance.exports as KernelExports;
+    if (storage !== undefined) kernel.#save = await mount(kernel.fs, storage);
+    return kernel;
   }
   stats() {
     return {
@@ -64,74 +66,78 @@ export class Kernel extends EventTarget {
       scheduler: this.#queue.stats(),
       queued: this.#queue.length,
       active: this.#active.size,
-    }
+    };
   }
   runner(policy: RunnerPolicy) {
-    return runner(this, policy)
+    return runner(this, policy);
+  }
+  http(policy: HttpPolicy) {
+    return createHttpClient(policy);
   }
   ps() {
-    return [...this.#active.keys()]
+    return [...this.#active.keys()];
   }
   available(options: SpawnOptions = {}) {
-    return this.#resources.fits(options)
+    return this.#resources.fits(options);
   }
   members(group: number) {
-    return this.#resources.members(group)
+    return this.#resources.members(group);
   }
-  signal(pid: number, name: SignalName = 'TERM') {
+  signal(pid: number, name: SignalName = "TERM") {
     const code = new Map([
-      ['INT', 130],
-      ['TERM', 143],
-      ['KILL', 137],
-    ]).get(name)
-    if (!code) throw Error('EINVAL')
-    return this.#active.get(pid)?.({ code, error: 'SIG' + name }) ?? false
+      ["INT", 130],
+      ["TERM", 143],
+      ["KILL", 137],
+    ]).get(name);
+    if (!code) throw Error("EINVAL");
+    return this.#active.get(pid)?.({ code, error: "SIG" + name }) ?? false;
   }
-  signalGroup(group: number, name: SignalName = 'TERM') {
-    return this.members(group).filter((pid) => this.signal(pid, name)).length
+  signalGroup(group: number, name: SignalName = "TERM") {
+    return this.members(group).filter((pid) => this.signal(pid, name)).length;
   }
   kill(pid: number) {
-    return this.#active.get(pid)?.({ code: 137, error: 'ECANCELED' }) ?? false
+    return this.#active.get(pid)?.({ code: 137, error: "ECANCELED" }) ?? false;
   }
   close() {
-    this.#queue.clear()
-    for (const pid of this.ps()) this.kill(pid)
-    this.#pool.clear()
+    this.#queue.clear();
+    for (const pid of this.ps()) this.kill(pid);
+    this.#pool.clear();
   }
 
   spawn(module: Uint8Array, options: SpawnOptions = {}): Job {
-    if (!this.available(options)) throw Error('EAGAIN')
-    return this.#start(prepare(this.fs, module, options), 0)
+    if (!this.available(options)) throw Error("EAGAIN");
+    return this.#start(prepare(this.fs, module, options), 0);
   }
 
   #start(task: Task, waitMs: number): Job {
-    const { request, ipc, signal, timeout, freshWorker, maxPages, limit } = task
-    const { context } = request
-    const channel = ipc ? mailbox() : null
-    if (channel) context.channel = channel.buffer
-    const core = this.#core
-    if (this.#pid === 0xffffffff) throw Error('EOVERFLOW')
+    const { request, ipc, signal, timeout, freshWorker, maxPages, limit } =
+      task;
+    const { context } = request;
+    const channel = ipc ? mailbox() : null;
+    if (channel) context.channel = channel.buffer;
+    const core = this.#core;
+    if (this.#pid === 0xffffffff) throw Error("EOVERFLOW");
     while (
       task.group === undefined &&
       this.#resources.groupFull(this.#pid + 1)
     ) {
-      if (++this.#pid === 0xffffffff) throw Error('EOVERFLOW')
+      if (++this.#pid === 0xffffffff) throw Error("EOVERFLOW");
     }
-    const pid = ++this.#pid
-    let slot = 0
-    while (slot < 16 && !core.claim(slot, pid, limit)) slot++
-    if (slot === 16) throw Error('EAGAIN')
+    const pid = ++this.#pid;
+    let slot = 0;
+    while (slot < 16 && !core.claim(slot, pid, limit)) slot++;
+    if (slot === 16) throw Error("EAGAIN");
 
-    const group = task.group ?? pid
-    this.#resources.add(pid, group, maxPages, limit)
+    const group = task.group ?? pid;
+    this.#resources.add(pid, group, maxPages, limit);
     let resolve!: (r: Result) => void,
       worker: Worker | undefined,
-      timer: number | undefined
+      timer: number | undefined;
     const done = new Promise<Result>((r) => {
-      resolve = r
-    })
-    const cancel = () => this.kill(pid)
-    const started = performance.now()
+      resolve = r;
+    });
+    const cancel = () => this.kill(pid);
+    const started = performance.now();
     const finish = ({
       code,
       error,
@@ -139,82 +145,82 @@ export class Kernel extends EventTarget {
       stdout = empty(),
       stderr = empty(),
     }: Exit) => {
-      if (!this.#active.delete(pid)) return false
-      signal?.removeEventListener('abort', cancel)
-      clearTimeout(timer)
-      channel?.close()
-      this.#resources.remove(pid)
-      this.#pool.release(worker, !error && !freshWorker)
-      const addr = core.reserve(slot, pid, stdout.length + stderr.length)
+      if (!this.#active.delete(pid)) return false;
+      signal?.removeEventListener("abort", cancel);
+      clearTimeout(timer);
+      channel?.close();
+      this.#resources.remove(pid);
+      this.#pool.release(worker, !error && !freshWorker);
+      const addr = core.reserve(slot, pid, stdout.length + stderr.length);
       if (!addr) {
-        code = 126
-        error = 'EFBIG'
-        stdout = stderr = empty()
+        code = 126;
+        error = "EFBIG";
+        stdout = stderr = empty();
       } else {
         // The Worker already transferred ownership. Account without copying payloads.
-        core.consume(slot, pid, stdout.length + stderr.length)
+        core.consume(slot, pid, stdout.length + stderr.length);
       }
-      core.release(slot, pid)
+      core.release(slot, pid);
       if (!error && code === 0 && changes?.length) {
         try {
-          commit(this.fs, task.version, context.mounts, changes)
+          commit(this.fs, task.version, context.mounts, changes);
         } catch (e) {
-          code = 126
-          error = e instanceof Error ? e.message : 'EIO'
+          code = 126;
+          error = e instanceof Error ? e.message : "EIO";
         }
       }
-      const elapsed = performance.now() - started
-      resolve({ pid, group, code, error, stdout, stderr, elapsed, waitMs })
-      this.#queue.drain()
+      const elapsed = performance.now() - started;
+      resolve({ pid, group, code, error, stdout, stderr, elapsed, waitMs });
+      this.#queue.drain();
       this.dispatchEvent(
-        new CustomEvent('exit', {
+        new CustomEvent("exit", {
           detail: { pid, group, code, error, elapsed },
         }),
-      )
-      return true
-    }
-    this.#active.set(pid, finish)
+      );
+      return true;
+    };
+    this.#active.set(pid, finish);
     try {
       if (signal?.aborted) {
-        cancel()
-        return { pid, group, done, kill: cancel, port: channel?.port }
+        cancel();
+        return { pid, group, done, kill: cancel, port: channel?.port };
       }
-      signal?.addEventListener('abort', cancel, { once: true })
-      worker = this.#pool.take(freshWorker)
+      signal?.addEventListener("abort", cancel, { once: true });
+      worker = this.#pool.take(freshWorker);
       worker.onmessage = ({ data }: MessageEvent<Reply>) => {
-        if ('kind' in data) channel?.receive(data)
-        else finish(data)
-      }
+        if ("kind" in data) channel?.receive(data);
+        else finish(data);
+      };
       worker.onmessageerror = worker.onerror = () =>
-        finish({ code: 126, error: 'EWORKER' })
+        finish({ code: 126, error: "EWORKER" });
       timer = setTimeout(
-        () => finish({ code: 124, error: 'ETIMEDOUT' }),
+        () => finish({ code: 124, error: "ETIMEDOUT" }),
         timeout,
-      )
-      worker.postMessage(request, task.transfer)
-      this.dispatchEvent(new CustomEvent('spawn', { detail: { pid, group } }))
+      );
+      worker.postMessage(request, task.transfer);
+      this.dispatchEvent(new CustomEvent("spawn", { detail: { pid, group } }));
     } catch (e) {
-      finish({ code: 126, error: e instanceof Error ? e.message : 'EWORKER' })
+      finish({ code: 126, error: e instanceof Error ? e.message : "EWORKER" });
     }
-    return { pid, group, done, kill: cancel, port: channel?.port }
+    return { pid, group, done, kill: cancel, port: channel?.port };
   }
 
   async pipeline(
     paths: string[],
-    { stdin = '', out, ...options }: PipelineOptions = {},
+    { stdin = "", out, ...options }: PipelineOptions = {},
   ) {
-    if (options.ipc) throw Error('EINVAL')
-    const version = this.fs.version
-    const result = await execute(this, plan(this.fs, paths), stdin, options)
+    if (options.ipc) throw Error("EINVAL");
+    const version = this.fs.version;
+    const result = await execute(this, plan(this.fs, paths), stdin, options);
     if (result.code === 0 && out !== undefined)
-      this.fs.apply([{ op: 'write', path: out, data: result.stdout }], version)
-    return result
+      this.fs.apply([{ op: "write", path: out, data: result.stdout }], version);
+    return result;
   }
   stream(
     paths: string[],
     source: Iterable<Input> | AsyncIterable<Input>,
     options: PipelineOptions = {},
   ) {
-    return chunks(this, paths, source, options)
+    return chunks(this, paths, source, options);
   }
 }

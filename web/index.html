@@ -39,7 +39,7 @@
       overflow-wrap: anywhere;
     }
   </style>
-  <small>CORD / WEBKERNEL &nbsp; 0.4</small>
+  <small>CORD / WEBKERNEL &nbsp; 1.0</small>
   <h1>Laboratorio Wasm</h1>
   <p>
     Este filtro convierte letras ASCII a mayúsculas en un proceso independiente
@@ -53,39 +53,39 @@
   <pre></pre>
   <output></output>
   <script type="module">
-    import { Kernel } from './kernel.js'
-    const status = document.querySelector('output')
+    import { Kernel } from "./kernel.js";
+    const status = document.querySelector("output");
     try {
-      const k = await Kernel.boot()
+      const k = await Kernel.boot();
       const data = new Uint8Array(
-        await (await fetch('./upper.wasm')).arrayBuffer(),
-      )
-      k.fs.apply([{ op: 'write', path: '/upper', data }])
-      document.querySelector('button').disabled = false
-      document.querySelector('form').onsubmit = async (e) => {
-        e.preventDefault()
+        await (await fetch("./upper.wasm")).arrayBuffer(),
+      );
+      k.fs.apply([{ op: "write", path: "/upper", data }]);
+      document.querySelector("button").disabled = false;
+      document.querySelector("form").onsubmit = async (e) => {
+        e.preventDefault();
         try {
-          const r = await k.pipeline(['/upper'], {
-            stdin: document.querySelector('input').value,
-            out: '/result.txt',
-          })
-          document.querySelector('pre').textContent =
-            r.error ?? k.fs.text('/result.txt')
+          const r = await k.pipeline(["/upper"], {
+            stdin: document.querySelector("input").value,
+            out: "/result.txt",
+          });
+          document.querySelector("pre").textContent =
+            r.error ?? k.fs.text("/result.txt");
           status.textContent =
-            'PID ' +
+            "PID " +
             r.pid +
-            ' · exit ' +
+            " · exit " +
             r.code +
-            ' · ' +
+            " · " +
             r.elapsed.toFixed(2) +
-            ' ms'
+            " ms";
         } catch (e) {
-          status.textContent = e.message
+          status.textContent = e.message;
         }
-      }
-      document.querySelector('form').requestSubmit()
+      };
+      document.querySelector("form").requestSubmit();
     } catch (e) {
-      status.textContent = e.message
+      status.textContent = e.message;
     }
   </script>
 </html>

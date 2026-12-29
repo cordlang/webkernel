@@ -60,7 +60,7 @@ host.onmessage = async ({
     host.postMessage({ code, stdout, stderr, changes }, [
       stdout.buffer,
       stderr.buffer,
-      ...changes.map((c) => c.data.buffer),
+      ...changes.flatMap((c) => (c.data ? [c.data.buffer] : [])),
     ])
   } catch (e) {
     host.postMessage({

@@ -14,7 +14,7 @@
   (local $fd i32)
   ;; CREAT | TRUNC, FD_WRITE
   (call $check (call $open (i32.const 3) (i32.const 0) (i32.const 32) (i32.const 6)
-    (i32.const 9) (i64.const 64) (i64.const 0) (i32.const 0) (i32.const 16)))
+    (i32.const 9) (i64.const 4194368) (i64.const 0) (i32.const 0) (i32.const 16)))
   (local.set $fd (i32.load (i32.const 16)))
   (i32.store (i32.const 0) (i32.const 256))
   ;; subscription at 64, FD_READ on stdin. Result event at 128.
