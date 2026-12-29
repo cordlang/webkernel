@@ -1,3 +1,4 @@
+import { runner, type RunnerPolicy } from './runtime/runner.js'
 import type {
   BootOptions,
   SpawnOptions,
@@ -9,20 +10,19 @@ import type {
   Input,
   KernelExports,
   Reply,
-  Request,
+  RunOptions,
 } from './types.js'
+import { prepare, type Task } from './runtime/prepare.js'
 import { Resources } from './runtime/resources.js'
 import { mailbox } from './runtime/ipc.js'
 import { RunQueue } from './runtime/queue.js'
 import { plan, execute, chunks } from './runtime/pipeline.js'
+import { commit } from './storage/commit.js'
 import { mount } from './storage/opfs.js'
-import { guestContext } from './wasi/context.js'
 import { WorkerPool } from './runtime/pool.js'
 import { Volume } from './fs.js'
 
 const empty = () => new Uint8Array()
-const asBytes = (x: Input) =>
-  typeof x === 'string' ? new TextEncoder().encode(x) : x
 export class Kernel extends EventTarget {
   fs = new Volume()
   #resources!: Resources
@@ -35,10 +35,9 @@ export class Kernel extends EventTarget {
   #core!: KernelExports
   #active = new Map<number, (exit: Exit) => boolean>()
   #pid = 0
-  #queue = new RunQueue(this)
-  async run(module: Uint8Array, options?: SpawnOptions) {
-    if (options?.ipc) throw Error('EINVAL')
-    return this.#queue.submit(module, options)
+  #queue!: RunQueue
+  async run(module: Uint8Array, options?: RunOptions) {
+    return this.#queue.submit(this.fs, module, options)
   }
 
   static async boot({ poolSize = 2, storage, limits }: BootOptions = {}) {
@@ -49,6 +48,9 @@ export class Kernel extends EventTarget {
     )
     const kernel = new Kernel()
     kernel.#resources = new Resources(limits)
+    kernel.#queue = new RunQueue(kernel.#resources, (task, waitMs) =>
+      kernel.#start(task, waitMs),
+    )
     kernel.#pool = new WorkerPool(poolSize)
     kernel.#core = instance.exports as KernelExports
     if (storage !== undefined) kernel.#save = await mount(kernel.fs, storage)
@@ -59,9 +61,13 @@ export class Kernel extends EventTarget {
       ...this.#pool.stats(),
       resources: this.#resources.usage(),
       recovered: this.#save?.recovered ?? false,
+      scheduler: this.#queue.stats(),
       queued: this.#queue.length,
       active: this.#active.size,
     }
+  }
+  runner(policy: RunnerPolicy) {
+    return runner(this, policy)
   }
   ps() {
     return [...this.#active.keys()]
@@ -93,59 +99,30 @@ export class Kernel extends EventTarget {
     this.#pool.clear()
   }
 
-  spawn(
-    module: Uint8Array,
-    {
-      stdin = '',
-      timeout = 3000,
-      limit = 65536,
-      maxPages = 256,
-      args = [],
-      env = {},
-      files = {},
-      directories = {},
-      group,
-      ipc = false,
-      signal,
-    }: SpawnOptions = {},
-  ): Job {
-    if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 1024)
-      throw Error('EINVAL')
-    if (signal && !(signal instanceof AbortSignal)) throw Error('EINVAL')
-    const input = asBytes(stdin)
-    if (
-      typeof SharedArrayBuffer !== 'undefined' &&
-      (module?.buffer instanceof SharedArrayBuffer ||
-        input?.buffer instanceof SharedArrayBuffer)
-    )
-      throw Error('EINVAL')
-    if (!(module instanceof Uint8Array) || !(input instanceof Uint8Array))
-      throw Error('EINVAL')
-    if (
-      !Number.isInteger(timeout) ||
-      timeout < 1 ||
-      timeout > 60000 ||
-      !Number.isInteger(limit) ||
-      limit < 0 ||
-      limit > 65536
-    )
-      throw Error('EINVAL')
-    if (input.length > 65536 || module.length > 8388608) throw Error('EFBIG')
-    if (group !== undefined && (!Number.isSafeInteger(group) || group < 1))
-      throw Error('EINVAL')
-    if (!this.available({ maxPages, limit })) throw Error('EAGAIN')
-    if (ipc && input.length) throw Error('EINVAL')
-    const context = guestContext(this.fs, args, env, files, directories)
+  spawn(module: Uint8Array, options: SpawnOptions = {}): Job {
+    if (!this.available(options)) throw Error('EAGAIN')
+    return this.#start(prepare(this.fs, module, options), 0)
+  }
+
+  #start(task: Task, waitMs: number): Job {
+    const { request, ipc, signal, timeout, freshWorker, maxPages, limit } = task
+    const { context } = request
     const channel = ipc ? mailbox() : null
     if (channel) context.channel = channel.buffer
     const core = this.#core
     if (this.#pid === 0xffffffff) throw Error('EOVERFLOW')
+    while (
+      task.group === undefined &&
+      this.#resources.groupFull(this.#pid + 1)
+    ) {
+      if (++this.#pid === 0xffffffff) throw Error('EOVERFLOW')
+    }
     const pid = ++this.#pid
     let slot = 0
     while (slot < 16 && !core.claim(slot, pid, limit)) slot++
     if (slot === 16) throw Error('EAGAIN')
 
-    group ??= pid
+    const group = task.group ?? pid
     this.#resources.add(pid, group, maxPages, limit)
     let resolve!: (r: Result) => void,
       worker: Worker | undefined,
@@ -158,6 +135,7 @@ export class Kernel extends EventTarget {
     const finish = ({
       code,
       error,
+      changes,
       stdout = empty(),
       stderr = empty(),
     }: Exit) => {
@@ -166,7 +144,7 @@ export class Kernel extends EventTarget {
       clearTimeout(timer)
       channel?.close()
       this.#resources.remove(pid)
-      this.#pool.release(worker, !error)
+      this.#pool.release(worker, !error && !freshWorker)
       const addr = core.reserve(slot, pid, stdout.length + stderr.length)
       if (!addr) {
         code = 126
@@ -177,8 +155,17 @@ export class Kernel extends EventTarget {
         core.consume(slot, pid, stdout.length + stderr.length)
       }
       core.release(slot, pid)
+      if (!error && code === 0 && changes?.length) {
+        try {
+          commit(this.fs, task.version, context.mounts, changes)
+        } catch (e) {
+          code = 126
+          error = e instanceof Error ? e.message : 'EIO'
+        }
+      }
       const elapsed = performance.now() - started
-      resolve({ pid, group, code, error, stdout, stderr, elapsed })
+      resolve({ pid, group, code, error, stdout, stderr, elapsed, waitMs })
+      this.#queue.drain()
       this.dispatchEvent(
         new CustomEvent('exit', {
           detail: { pid, group, code, error, elapsed },
@@ -193,7 +180,7 @@ export class Kernel extends EventTarget {
         return { pid, group, done, kill: cancel, port: channel?.port }
       }
       signal?.addEventListener('abort', cancel, { once: true })
-      worker = this.#pool.take()
+      worker = this.#pool.take(freshWorker)
       worker.onmessage = ({ data }: MessageEvent<Reply>) => {
         if ('kind' in data) channel?.receive(data)
         else finish(data)
@@ -204,13 +191,7 @@ export class Kernel extends EventTarget {
         () => finish({ code: 124, error: 'ETIMEDOUT' }),
         timeout,
       )
-      worker.postMessage({
-        module,
-        input,
-        limit,
-        maxPages,
-        context,
-      } satisfies Request)
+      worker.postMessage(request, task.transfer)
       this.dispatchEvent(new CustomEvent('spawn', { detail: { pid, group } }))
     } catch (e) {
       finish({ code: 126, error: e instanceof Error ? e.message : 'EWORKER' })

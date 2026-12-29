@@ -1,4 +1,4 @@
-# Cord WebKernel · 0.3
+# Cord WebKernel · 0.4
 
 Núcleo experimental para herramientas WebAssembly en el navegador. Una API estructurada permite a un agente ejecutar tareas, cancelar procesos, trabajar con archivos y detectar conflictos. La terminal se desarrollará por separado.
 
@@ -10,6 +10,7 @@ El núcleo de procesos está escrito en WAT. El supervisor, los Workers, WASI y 
 bun install --frozen-lockfile
 bun run verify
 bun run bench
+bun run bench:queue
 bun run dev
 ```
 
@@ -41,12 +42,12 @@ kernel.close()
 
 Consulta la [API, límites y ejemplos](docs/api.md) y el [diseño y las mediciones](docs/design.md).
 
-## Cambios en 0.3
+## Cambios en 0.4
 
-- IPC persistente mediante stdin y salida en vivo, con control de flujo y fin de entrada.
-- Grupos de procesos, señales de terminación y presupuestos agregados por kernel.
-- Acceso a directorios por operación para agentes y preaperturas de lectura WASI.
-- Dos revisiones OPFS con comprobación de integridad y recuperación automática.
+- El planificador admite prioridades, plazos de espera y límites de concurrencia por grupo. Una tarea pequeña puede aprovechar recursos libres mientras otra espera memoria.
+- El host puede entregar a un agente un [cliente revocable](docs/api.md#cliente-para-agentes) con programas, funciones WASI y archivos preautorizados.
+- Los comandos WASI pueden crear y modificar archivos dentro de una transacción. La salida normal, el fin de entrada y los temporizadores funcionan a través de descriptores y poll_oneoff.
+- La [matriz de compatibilidad](docs/wasi.md) documenta 31 funciones de Preview 1, sus restricciones y una prueba opcional en C con Zig.
 
 Edita los módulos de [src](src/) y consulta sus [tipos públicos](src/types.ts). La compilación genera los archivos JS y Wasm de web/. No edites los archivos generados.
 
@@ -56,9 +57,9 @@ Edita los módulos de [src](src/) y consulta sus [tipos públicos](src/types.ts)
 |---|---|
 | [core](core/) | Núcleo WAT, filtro de ejemplo y compilación con WABT |
 | [src/kernel.ts](src/kernel.ts) | API y ciclo de vida de los procesos |
-| [src/runtime](src/runtime/) | Cola, reutilización, memoria, caché y pipelines |
+| [src/runtime](src/runtime/) | Planificación, clientes, aislamiento, caché e IPC |
 | [src/guest.ts](src/guest.ts) | Ejecución de una instancia Wasm por tarea |
-| [src/wasi](src/wasi/) | Descriptores, argumentos y entorno |
+| [src/wasi](src/wasi/) | Descriptores, permisos, transacciones, reloj y entorno |
 | [src/fs.ts](src/fs.ts) | Volumen transaccional en memoria |
 | [src/storage](src/storage/) | Formato binario y persistencia OPFS |
 | [tests](tests/) | Pruebas de Bun y navegador |

@@ -22,7 +22,7 @@ test('explicit read-only descriptors, seek, argv and environment', () => {
       expect(new TextDecoder().decode(bytes.slice(32, 40))).toBe('cmd\0A=b\0')
       words.set([64, 5])
       expect(sys.fd_read(4, 0, 1, 8)).toBe(8)
-      expect(sys.fd_write(3, 0, 1, 8)).toBe(8)
+      expect(sys.fd_write(3, 0, 1, 8)).toBe(76) // valid descriptor, no write right
       expect(sys.fd_seek(3, -2n, 2, 16)).toBe(0)
       expect(sys.fd_read(3, 0, 1, 8)).toBe(0)
       expect(words[2]).toBe(2)

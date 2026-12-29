@@ -1,3 +1,4 @@
+import { pathOf } from '../fs.js'
 import type {
   Context,
   DirectoryGrant,
@@ -42,6 +43,7 @@ export function guestContext(
     descriptors.push([fd, fs.read(path)])
   }
   const mounts: Mount[] = []
+  const roots = new Map<string, boolean>()
   let count = 0
   for (const [key, { path, rights = [] }] of Object.entries(directories)) {
     const fd = Number(key)
@@ -55,21 +57,31 @@ export function guestContext(
       throw Error('EBADF')
     if (
       !Array.isArray(rights) ||
-      rights.some((r) => !['read', 'list', 'stat'].includes(r))
+      rights.some(
+        (r) => !['read', 'list', 'stat', 'write', 'create'].includes(r),
+      )
     )
       throw Error('EINVAL')
+    if (rights.includes('create') && !rights.includes('write'))
+      throw Error('EINVAL')
+    const root = pathOf(path)
+    const writable = rights.includes('write')
+    if (roots.has(root) && (writable || roots.get(root))) throw Error('EINVAL')
+    roots.set(root, writable)
     const entries = new Map<string, DirectoryEntry>()
     for (const child of fs.list(path)) {
       if (++count > 4096) throw Error('E2BIG')
       const name = child.slice(child.lastIndexOf('/') + 1)
       const info = fs.stat(child)
       total += new TextEncoder().encode(name).length
-      const copy = rights.includes('read') && info.type === 'file'
+      const copy =
+        (rights.includes('read') || rights.includes('write')) &&
+        info.type === 'file'
       if (copy) total += info.size
       if (total > 1048576) throw Error('EFBIG')
       entries.set(name, { ...info, data: copy ? fs.read(child) : null })
     }
-    mounts.push([fd, { path, rights, entries }])
+    mounts.push([fd, { path: root, rights: [...rights], entries }])
   }
   return {
     mounts,

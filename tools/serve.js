@@ -4,6 +4,7 @@ for (const pattern of [
   'tests/browser.html',
   'tests/exercise.js',
   'tests/interactive.js',
+  'tests/transactions.js',
 ]) {
   for await (const path of new Bun.Glob(pattern).scan('.'))
     routes.set('/' + path, Bun.file(path))

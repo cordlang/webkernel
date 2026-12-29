@@ -1,17 +1,18 @@
 export type Bytes = Uint8Array<ArrayBuffer>
 export type Input = string | Uint8Array
 export type SignalName = 'INT' | 'TERM' | 'KILL'
-export type DirectoryRight = 'list' | 'stat' | 'read'
+export type DirectoryRight = 'list' | 'stat' | 'read' | 'write' | 'create'
 export type DirectoryGrant = { path: string; rights: DirectoryRight[] }
 export type FileChange =
   | { op: 'write' | 'append'; path: string; data: Input; to?: never }
   | { op: 'mkdir' | 'remove'; path: string; data?: never; to?: never }
   | { op: 'rename'; path: string; to: string; data?: never }
-export type VolumeRight = FileChange['op'] | DirectoryRight
+export type VolumeRight = FileChange['op'] | 'read' | 'list' | 'stat'
 export interface Limits {
   processes: number
   pages: number
   output: number
+  perGroup: number
 }
 export interface BootOptions {
   poolSize?: number
@@ -30,9 +31,22 @@ export interface SpawnOptions {
   group?: number
   ipc?: boolean
   signal?: AbortSignal
+  freshWorker?: boolean
+  maxTableElements?: number
+  allowImports?: string[]
 }
-export type PipelineOptions = SpawnOptions & { out?: string }
+export interface RunOptions extends SpawnOptions {
+  priority?: 0 | 1 | 2 | 3
+  queueTimeout?: number
+}
+export type PipelineOptions = RunOptions & { out?: string }
+export interface FileOutput {
+  mount: number
+  name: string
+  data: Bytes
+}
 export interface Exit {
+  changes?: FileOutput[]
   code: number
   error?: string
   stdout?: Bytes
@@ -42,6 +56,7 @@ export interface Result extends Exit {
   pid: number
   group: number
   elapsed: number
+  waitMs: number
   stdout: Bytes
   stderr: Bytes
 }
@@ -96,5 +111,7 @@ export interface Request {
   input: Uint8Array
   limit: number
   maxPages: number
+  maxTableElements: number
+  allowImports?: string[]
   context: Context
 }

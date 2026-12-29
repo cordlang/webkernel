@@ -14,9 +14,15 @@ export async function execute(
   stdin: Input,
   options: PipelineOptions,
 ) {
+  if (
+    Object.values(options.directories ?? {}).some((dir) =>
+      dir.rights.includes('write'),
+    )
+  )
+    throw Error('EINVAL')
   let result
   for (const module of modules) {
-    result = await kernel.spawn(module, { ...options, stdin }).done
+    result = await kernel.run(module, { ...options, stdin })
     if (result.code !== 0) return result
     stdin = result.stdout
   }

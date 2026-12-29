@@ -11,28 +11,32 @@ El volumen usa un mapa transaccional y búferes de archivo inmutables. Cada guar
 ## ABI
 
 - Filtro Cord v1. Exporta memory y filter(i32) → i32. Lee desde la dirección cero y devuelve la longitud escrita desde cero. upper transforma solo ASCII.
-- WASI preview1 parcial. Exporta memory y _start. Importaciones fd_read, fd_write, fd_close, fd_seek, fd_tell, args_get, args_sizes_get, environ_get, environ_sizes_get, random_get, clock_time_get, proc_exit, fd_prestat_get, fd_prestat_dir_name, fd_fdstat_get, fd_filestat_get, path_open, path_filestat_get y fd_readdir.
+- [WASI Preview 1](wasi.md) admite comandos con _start y memoria exportada. El supervisor prepara los permisos y los datos. El Worker materializa una tabla de descriptores independiente por instancia y acumula las escrituras hasta que termina el programa. El supervisor comprueba los permisos y la versión del volumen antes de publicar los cambios.
 - Los descriptores 0, 1 y 2 corresponden a stdin, stdout y stderr. Los números 3 a 34 pueden recibir copias de archivos de solo lectura por un total de 1 MiB. No se heredan variables del sistema. Máximo 256 argumentos y 256 variables, con 16384 unidades UTF-16 combinadas contando terminadores.
-- WABT compila y valida kernel.wat, upper.wat y echo.wat durante el build. El runtime no necesita WABT.
+- WABT compila y valida kernel.wat, upper.wat, echo.wat y copy.wat durante el build. El runtime no necesita WABT.
 
 ## Pruebas y rendimiento
 
-bun test compila las fuentes y prueba el núcleo, el supervisor, la cola, el volumen y las funciones WASI. tests/browser.html ejecuta los casos compartidos de integración y verifica reapertura binaria y conflicto entre dos instancias OPFS. Utiliza un nombre temporal y borra el archivo de prueba al terminar.
+bun test compila las fuentes y prueba el núcleo, el supervisor, la cola, el volumen y las funciones WASI. tests/browser.html ejecuta los casos de procesos e IPC, copia por WASI, cuota, cancelación y conflicto. También comprueba recuperación y detección de daños en OPFS. Utiliza un nombre temporal y borra el archivo de prueba al terminar.
 
-bun run bench compara dos configuraciones secuenciales del mismo filtro ASCII de tres bytes con cinco ejecuciones de calentamiento y cien muestras por configuración. Mide desde el inicio del supervisor tras reservar el puesto hasta recoger el resultado, sin incluir el arranque del kernel. Una corrida de referencia de la versión 0.2 en Linux con Bun 1.5.0 dio los siguientes resultados.
+### Contención de recursos
 
-| Workers ociosos permitidos | Mediana | p95 |
+`bun run bench:queue` configura dos puestos y cuatro páginas. Un comando echo interactivo ocupa tres páginas durante 150 ms. A continuación se encolan un proceso que requiere cuatro y cuatro filtros que requieren una página cada uno. El script comprueba la salida y mide la terminación de los filtros desde su envío.
+
+| Versión | Filtros terminados antes de liberar echo | Latencia de los filtros |
 |---|---:|---:|
-| 0 | 3,48 ms | 4,63 ms |
-| 2 | 0,80 ms | 1,10 ms |
+| 0.3 con FIFO, una ejecución | 0 de 4 | 154,46 a 157,42 ms |
+| 0.4 con adelantamientos limitados, tres ejecuciones | 4 de 4 en cada ejecución | 6,12 a 11,05 ms |
 
-El resultado depende del equipo y de la carga. No mide rendimiento frente a WebContainer, proyectos completos ni costes de almacenamiento.
+Mediciones locales en Linux con Bun 1.5.0. El bloqueo de 150 ms es artificial. La mejora refleja tiempo de espera evitado cuando queda capacidad libre. No permite inferir una mejora general de cómputo ni una comparación con WebContainer.
+
+`bun run bench` mide por separado cinco calentamientos y cien ejecuciones de un filtro de tres bytes con y sin reutilización de Workers. Mide elapsed, sin incluir espera de cola ni arranque del kernel.
 
 ## Límites actuales
 
 - IPC usa SharedArrayBuffer. El Worker puede esperar con Atomics.wait. El hilo principal permanece disponible. Cada llamada a write se confirma al consumir el bloque. El canal dura hasta EOF, señal o timeout. La salida total continúa acotada.
 - Las señales finalizan el Worker. Todavía no hay manejadores de señales dentro del invitado, suspensión ni pseudoterminal.
-- WASI solo abre archivos directos de los directorios concedidos, en modo lectura. Las mutaciones se realizan con la API transaccional del host. No se implementa WASI completo.
-- Las reservas cubren procesos, máximos de memoria lineal y bytes de salida. No contabilizan CPU, pila, tablas, código JIT ni toda la memoria del navegador. Usa módulos de confianza.
+- WASI solo abre archivos directos de los directorios concedidos. No hay compatibilidad completa con Preview 1 ni soporte de componentes Preview 2.
+- Las reservas cubren procesos, máximos de memoria lineal y bytes de salida. Cada módulo tiene además un límite de elementos de tabla. No se contabilizan instrucciones de CPU, pila, código JIT ni toda la memoria del navegador. Usa módulos de confianza.
 - La comprobación de dos imágenes completas y el guardado consumen memoria temporal proporcional al tamaño del volumen. Para cargas grandes conviene medir un registro incremental.
 - La integración se ha probado en Chromium y Bun. Quedan por verificar Firefox y WebKit. La red virtual y la compatibilidad Node.js o Bun dentro del invitado quedan fuera de esta versión.

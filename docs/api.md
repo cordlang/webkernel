@@ -5,10 +5,10 @@
 `Kernel.boot({ poolSize: 2 })` crea un volumen independiente. poolSize limita los Workers ociosos entre 0 y 16. Cada tarea recibe una instancia Wasm nueva.
 
 - `spawn(bytes, options)` devuelve un objeto con pid, done y kill(). Lanza EAGAIN si los 16 puestos están ocupados.
-- `await run(bytes, options)` espera un puesto en orden FIFO. Admite hasta 64 solicitudes pendientes con un presupuesto conjunto de 16 MiB para binarios y entradas. Al saturarse rechaza con EAGAIN. Copia la entrada al solicitar el turno y lee los archivos al iniciar el proceso. El timeout empieza al recibir un puesto.
+- `await run(bytes, options)` usa el planificador. Admite hasta 64 solicitudes pendientes y un presupuesto estimado de 16 MiB para binarios, entradas y contexto de ejecución. Al saturarse rechaza con EAGAIN. Toma una copia de los archivos, permisos y entradas al solicitar el turno. El timeout empieza al recibir un puesto.
 - `ps()` lista PID activos. `stats()` devuelve created, reused, idle, active y queued. Los eventos spawn y exit incluyen detail.pid.
 - `kill(pid)` detiene el Worker. `close()` cancela la cola, termina los procesos y vacía el grupo de Workers. El volumen en memoria sigue disponible.
-- `await job.done` devuelve pid, code, error, stdout, stderr y elapsed en ms. Los dos canales son Uint8Array. Código 124 para timeout, 126 para error del runtime y 137 para cancelación activa. Comprueba error porque un invitado puede devolver esos mismos códigos. Una tarea cancelada en cola rechaza con ECANCELED antes de obtener un PID.
+- `await job.done` devuelve pid, code, error, stdout, stderr, waitMs de espera y elapsed de ejecución en ms. Los dos canales son Uint8Array. Código 124 para timeout, 126 para error del runtime y 137 para cancelación activa. Comprueba error porque un invitado puede devolver esos mismos códigos. Una tarea cancelada en cola rechaza con ECANCELED antes de obtener un PID.
 
 ```js
 const controller = new AbortController()
@@ -28,9 +28,50 @@ const result = await task
 
 El binario puede ocupar hasta 8 MiB. Entrada de hasta 64 KiB y salida combinada de hasta 64 KiB. El tiempo por defecto es 3000 ms y el máximo 60000 ms. El límite de memoria lineal es de 256 páginas por defecto (16 MiB) y hasta 1024 páginas (64 MiB). El módulo debe declarar un máximo compatible. No se admiten memorias compartidas, múltiples, importadas o de 64 bits. Un módulo sin memoria puede ejecutar _start si no necesita intercambiar datos.
 
+## Planificación
+
+`run` admite prioridad de 0 a 3. El valor predeterminado es 1 y el mayor tiene preferencia. En igualdad de condiciones se conserva el orden de llegada. Si una tarea no cabe, una posterior que quepa puede adelantarla. Después de cuatro adelantamientos la cola reserva el turno hasta que haya recursos. Las tareas de un grupo que ya ocupa su máximo no bloquean al resto.
+
+```js
+const k = await Kernel.boot({ limits: { processes: 4, perGroup: 2 } })
+const result = await k.run(program, {
+  group: 7, priority: 2, queueTimeout: 500, timeout: 2000
+})
+console.log(result.waitMs, result.elapsed, k.stats().scheduler)
+```
+
+- queueTimeout admite 1 a 60000 ms. Omitirlo o usar 0 permite esperar sin plazo. Si vence en cola, la promesa rechaza con ETIMEDOUT sin asignar PID. El timeout de ejecución comienza al despachar y produce el código 124.
+- perGroup limita procesos activos simultáneos del mismo grupo. Por defecto coincide con processes. Usa grupos explícitos distintos para separar cargas.
+- stats().scheduler incluye bytes estimados en cola, oldestMs, expired, bypasses y dispatched. El último contador incluye solo los trabajos que pasaron por la cola.
+- spawn es la vía de admisión inmediata. Respeta cuotas pero no entra en la cola ni queda sujeto a su orden. Una aplicación que necesite equidad debe usar run para las cargas que compiten. El planificador no interrumpe un proceso que ya esté ejecutándose.
+
+## Cliente para agentes
+
+El host elige los programas por nombre y conserva revoke. Entrega al agente únicamente client. El ejemplo usa el filtro upper, que no importa funciones WASI.
+
+```js
+const { client, revoke } = kernel.runner({
+  programs: { upper: data }, group: 81, maxPending: 4,
+  allowImports: [], maxPages: 1, limit: 4096,
+  queueTimeout: 1000, timeout: 1500
+})
+try {
+  const result = await client.run('upper', { stdin: 'cord' })
+  console.log(new TextDecoder().decode(result.stdout))
+} finally {
+  revoke()
+}
+```
+
+El cliente admite stdin, args y signal. El host fija los programas, grupo, entorno, entradas de archivo, directorios, prioridades, cuotas y funciones importables. La política se copia al crear el cliente. El contenido de los archivos se captura al solicitar cada tarea. Usa como máximo 64 programas y 16 MiB de binarios. maxPending cuenta tareas activas y pendientes por cliente y vale 8 por defecto. revoke cancela las solicitudes del cliente, detiene sus procesos y rechaza peticiones posteriores con ECANCELED.
+
+Cada llamada del cliente usa un Worker nuevo. Para run y spawn normales el host puede solicitar freshWorker. Es más costoso y evita reutilizar la caché. Sin allowImports, run y spawn aceptan las funciones [implementadas por el kernel](wasi.md). El cliente usa una lista vacía por defecto. maxTableElements limita la suma de los máximos declarados para las tablas de cada módulo, con un valor predeterminado de 65536.
+
+Esta interfaz separa la autoridad sobre el kernel. No crea un entorno seguro para ejecutar JavaScript arbitrario en el mismo origen de la aplicación.
+
 ## Pipelines
 
-`pipeline(paths, { stdin, out, ...options })` toma una copia de los ejecutables, conecta la salida de cada etapa con la siguiente y devuelve el último resultado o el primer fallo. Hasta 64 etapas. Usa spawn directamente. Publica out únicamente si ninguna etapa falla y la versión del volumen sigue igual.
+`pipeline(paths, { stdin, out, ...options })` toma una copia de los ejecutables, conecta la salida de cada etapa con la siguiente y devuelve el último resultado o el primer fallo. Hasta 64 etapas. Cada etapa pasa por run y recibe su propio plazo. Las etapas solo pueden montar directorios sin permiso de escritura. Publica out únicamente si ninguna etapa falla y la versión del volumen sigue igual.
 
 ```js
 for await (const result of kernel.stream(['/bin/upper'], ['uno', 'dos'])) {
@@ -111,7 +152,7 @@ const options = { directories: { 3: { path: '/work', rights: ['read', 'list', 's
 
 Entrega al agente solo la fachada agent. Acepta rutas relativas y permisos independientes para read, stat, list, mkdir, write, append, remove y rename. La raíz no se puede mover ni eliminar desde la fachada. Quien tenga acceso al kernel completo conserva control del volumen.
 
-Para invitados WASI pasa options a spawn o run. Los descriptores 3 a 34 se comparten con files. Cada preapertura concede acceso a los hijos directos. list permite enumerar, stat consultar metadatos por nombre y read abrir copias de archivos de lectura. Los archivos abiertos pueden solicitar lectura, desplazamiento, posición y metadatos. No se admiten escrituras, rutas anidadas ni ascensos. El presupuesto conjunto de copias y nombres es de 1 MiB.
+Para invitados WASI pasa options a spawn o run. Los descriptores 3 a 34 se comparten con files. Cada preapertura concede acceso a los hijos directos. list permite enumerar, stat consultar metadatos por nombre y read abrir copias de archivos de lectura. Los archivos abiertos pueden solicitar lectura, desplazamiento, posición y metadatos. write autoriza cambios en archivos existentes. Añade create junto con write para crear archivos. No se admiten rutas anidadas ni ascensos. Si dos montajes apuntan al mismo directorio y uno permite escritura, la solicitud falla con EINVAL. El presupuesto conjunto de copias y nombres es de 1 MiB.
 
 ## Recuperación
 

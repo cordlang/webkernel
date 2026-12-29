@@ -9,8 +9,8 @@ export class WorkerPool {
       throw Error('EINVAL')
     this.#capacity = capacity
   }
-  take() {
-    const worker = this.#idle.pop()
+  take(fresh = false) {
+    const worker = fresh ? undefined : this.#idle.pop()
     if (worker) {
       this.reused++
       return worker

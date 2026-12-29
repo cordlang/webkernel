@@ -1,5 +1,9 @@
+import { clocks } from './wasi/poll.js'
+import { checked } from './wasi/bounds.js'
 import type { Context, CommandExports, Emit } from './types.js'
 import { stringTable } from './wasi/strings.js'
+import { table } from './wasi/table.js'
+import { Journal } from './wasi/journal.js'
 import { descriptors } from './wasi/descriptors.js'
 
 export function streams(input: Uint8Array, emit: Emit, context: Context = {}) {
@@ -9,19 +13,22 @@ export function streams(input: Uint8Array, emit: Emit, context: Context = {}) {
   const exit = Symbol('exit')
   const args = stringTable(view, context.args ?? [])
   const env = stringTable(view, context.env ?? [])
+  const journal = new Journal()
+  const fds = table(
+    input as Uint8Array<ArrayBuffer>,
+    context.descriptors ?? [],
+    context.mounts ?? [],
+    journal,
+  )
   return {
-    imports: {
-      ...descriptors(view, input, emit, context.descriptors, context),
+    changes: () => journal.collect(context.mounts),
+    imports: checked({
+      ...descriptors(view, emit, fds, context),
       args_get: args.get,
       args_sizes_get: args.sizes,
       environ_get: env.get,
       environ_sizes_get: env.sizes,
-      clock_time_get(id: number, precision: bigint, ptr: number) {
-        if (id !== 0 && id !== 1) return 28
-        const ms = id === 0 ? Date.now() : performance.now()
-        view().setBigUint64(ptr, BigInt(Math.floor(ms * 1e6)), true)
-        return 0
-      },
+      ...clocks(view, fds, context.channel),
       random_get(ptr: number, length: number) {
         const data = new Uint8Array(memory.buffer, ptr, length)
         for (let i = 0; i < data.length; i += 65536)
@@ -32,7 +39,7 @@ export function streams(input: Uint8Array, emit: Emit, context: Context = {}) {
         status = code
         throw exit
       },
-    },
+    }),
     start(exports: CommandExports) {
       memory = exports.memory
       try {

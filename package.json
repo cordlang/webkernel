@@ -1,6 +1,6 @@
 {
   "name": "cord-webkernel",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "packageManager": "bun@1.5.0",
@@ -10,7 +10,9 @@
     "dev": "bun run build && bun tools/serve.js",
     "bench": "bun run build && bun tools/bench.js",
     "check": "bun --bun tsc --noEmit",
-    "verify": "bun run check && bun test"
+    "verify": "bun run check && bun test",
+    "test:c": "bun run build && bun tools/wasi-c.mjs",
+    "bench:queue": "bun run build && bun tools/contention.mjs"
   },
   "devDependencies": {
     "prettier": "3.10.3",

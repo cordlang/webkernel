@@ -1,6 +1,6 @@
 import type { Bytes, Snapshot, FileChange, VolumeRight } from './types.js'
 import { scope } from './storage/scope.js'
-function pathOf(path: string): string {
+export function pathOf(path: string): string {
   if (
     typeof path !== 'string' ||
     !path.startsWith('/') ||

@@ -1,4 +1,5 @@
-import type { Request, Reply, GuestExports, Bytes } from './types.js'
+import { link } from './runtime/link.js'
+import type { Request, Reply, Bytes } from './types.js'
 import { compile } from './runtime/modules.js'
 import { checkMemory } from './runtime/memory.js'
 import { streams } from './wasi.js'
@@ -8,7 +9,15 @@ const host = globalThis as unknown as {
   onmessage: (event: MessageEvent<Request>) => void
 }
 host.onmessage = async ({
-  data: { module, input, limit, maxPages, context },
+  data: {
+    module,
+    input,
+    limit,
+    maxPages,
+    maxTableElements,
+    allowImports,
+    context,
+  },
 }) => {
   let remaining = limit
   const output: Bytes[] = [new Uint8Array(), new Uint8Array(), new Uint8Array()]
@@ -28,16 +37,15 @@ host.onmessage = async ({
     output[fd].set(data, used[fd])
     used[fd] += data.length
     remaining -= data.length
-    if (context.channel && data.length)
-      host.postMessage({ kind: 'data', fd, data: data.slice() })
+    if (context.channel && data.length) {
+      const chunk = new Uint8Array(data)
+      host.postMessage({ kind: 'data', fd, data: chunk }, [chunk.buffer])
+    }
   }
   try {
-    checkMemory(module, maxPages)
+    checkMemory(module, maxPages, maxTableElements)
     const wasi = streams(input, emit, context)
-    const instance = await WebAssembly.instantiate(await compile(module), {
-      wasi_snapshot_preview1: wasi.imports,
-    })
-    const api = instance.exports as GuestExports
+    const api = await link(await compile(module), wasi.imports, allowImports)
     let code = 0
     if ('_start' in api) code = wasi.start(api)
     else {
@@ -48,7 +56,12 @@ host.onmessage = async ({
     }
     const stdout = output[1].subarray(0, used[1]),
       stderr = output[2].subarray(0, used[2])
-    host.postMessage({ code, stdout, stderr }, [stdout.buffer, stderr.buffer])
+    const changes = code === 0 ? wasi.changes() : []
+    host.postMessage({ code, stdout, stderr, changes }, [
+      stdout.buffer,
+      stderr.buffer,
+      ...changes.map((c) => c.data.buffer),
+    ])
   } catch (e) {
     host.postMessage({
       code: 126,

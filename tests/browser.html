@@ -5,6 +5,7 @@
     import { exercise } from './exercise.js'
     import { Kernel } from '../web/kernel.js'
     import { interactive } from './interactive.js'
+    import { transactions } from './transactions.js'
     async function persistence() {
       const storage = crypto.randomUUID()
       const dir = await navigator.storage.getDirectory()
@@ -58,9 +59,10 @@
     }
     try {
       await interactive()
+      await transactions()
       await persistence()
       document.body.textContent =
-        (await exercise()) + ' · IPC + OPFS recovery OK'
+        (await exercise()) + ' · IPC + WASI transactions + OPFS recovery OK'
     } catch (e) {
       document.body.textContent = 'FAIL ' + e.stack
     }

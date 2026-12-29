@@ -1,6 +1,6 @@
 import wabt from 'wabt'
 const assembler = await wabt()
-for (const name of ['kernel', 'upper', 'echo']) {
+for (const name of ['kernel', 'upper', 'echo', 'copy']) {
   const path = 'core/' + name + '.wat'
   const module = assembler.parseWat(path, await Bun.file(path).text())
   try {
